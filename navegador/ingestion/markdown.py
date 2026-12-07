@@ -89,17 +89,21 @@ class MarkdownParser(LanguageParser):
                 continue  # link escapes repo root — skip
 
             if linked_path.exists():
-                linked_title = _extract_title(
-                    linked_path.read_text(encoding="utf-8", errors="replace"),
-                    linked_path.name,
-                )
+                # Keep the body we just read. create_node is MERGE + unconditional SET
+                # (graph/store.py), so writing "" here blanked the target's stored content
+                # whenever the linking document was parsed after the target -- silently,
+                # because content_hash is written only by the target's own parse. Writing
+                # the real body makes this stub identical to what that parse writes, so
+                # walk order stops mattering.
+                linked_content = linked_path.read_text(encoding="utf-8", errors="replace")
+                linked_title = _extract_title(linked_content, linked_path.name)
                 store.create_node(
                     NodeLabel.Document,
                     {
                         "name": linked_title,
                         "path": linked_rel_path,
                         "title": linked_title,
-                        "content": "",
+                        "content": linked_content[:4000],
                     },
                 )
                 try:
