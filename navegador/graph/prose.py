@@ -36,6 +36,27 @@ from dataclasses import dataclass
 # paths and should not carry a large text blob.
 LABEL = "FileText"
 
+# Creating the index is a Cypher statement, not a procedure call. The old
+# `CALL db.idx.fulltext.createNodeIndex(label, field, ...)` form takes at most
+# one argument now and raises for every call this module ever made (#208).
+_CREATE_INDEX = f"CREATE FULLTEXT INDEX FOR (n:{LABEL}) ON (n.literals, n.comments, n.identifiers)"
+
+# The one failure worth ignoring: there is no IF NOT EXISTS form, so creating
+# an index that exists raises "Attribute 'literals' is already indexed".
+_ALREADY_INDEXED = "already indexed"
+
+# The full-text engine parses the query, so punctuation is syntax rather than
+# text: `TypeError: 'NoneType' object is not subscriptable` fails at the colon,
+# and a Windows path fails at the drive letter. Reducing a query to the word
+# characters the index actually holds is what lets a paste be searched at all.
+_QUERY_WORD = re.compile(r"[A-Za-z0-9_]+")
+
+
+def query_terms(query: str) -> str:
+    """*query* reduced to the words the full-text engine can parse."""
+    return " ".join(_QUERY_WORD.findall(query))
+
+
 # Quoted strings, including triple-quoted. Non-greedy, and escapes are skipped
 # so an embedded quote does not end the match early.
 _LITERAL = re.compile(
@@ -109,21 +130,25 @@ class ProseIndex:
 
     def __init__(self, store) -> None:
         self._store = store
+        self._ensured = False
 
     def ensure_index(self) -> None:
         """
-        Create the full-text index, ignoring "already indexed".
+        Create the full-text index, ignoring only "already indexed".
 
-        There is no IF NOT EXISTS form, so the second call raises and there is
-        nothing useful to do but continue.
+        Every other failure is raised. An index that was never created does not
+        make `queryNodes` fail — it makes it match nothing — so swallowing the
+        creation error turns a broken index into a search that confidently
+        returns no results, which is how this went unnoticed (#208).
         """
+        if self._ensured:
+            return
         try:
-            self._store.query(
-                f"CALL db.idx.fulltext.createNodeIndex('{LABEL}', "
-                "'literals', 'comments', 'identifiers')"
-            )
-        except Exception:
-            pass
+            self._store.query(_CREATE_INDEX)
+        except Exception as exc:
+            if _ALREADY_INDEXED not in str(exc):
+                raise
+        self._ensured = True
 
     def index_file(self, path: str, source: str) -> bool:
         """Attach extracted text to *path*. Returns False when there was none."""
@@ -148,17 +173,22 @@ class ProseIndex:
         """
         Files whose prose matches *query*, ranked.
 
-        Returns an empty list rather than raising when nothing has been
-        indexed yet — no index is an absence of answer, not an error.
+        *query* is reduced to its words first, because the engine parses the
+        query string and a pasted traceback is mostly punctuation to it.
+
+        An empty result is how an unindexed graph answers — the engine returns
+        no rows rather than failing — so there is nothing here to catch. A
+        raised error means the index is broken rather than absent, and the
+        caller is better served by hearing that than by an empty list (#208).
         """
-        try:
-            rows = self._store.query(
-                f"CALL db.idx.fulltext.queryNodes('{LABEL}', $query) YIELD node, score "
-                "RETURN node.path, score ORDER BY score DESC LIMIT $limit",
-                {"query": query, "limit": int(limit)},
-            ).result_set
-        except Exception:
+        terms = query_terms(query)
+        if not terms:
             return []
+        rows = self._store.query(
+            f"CALL db.idx.fulltext.queryNodes('{LABEL}', $query) YIELD node, score "
+            "RETURN node.path, score ORDER BY score DESC LIMIT $limit",
+            {"query": terms, "limit": int(limit)},
+        ).result_set
         return [{"path": row[0], "score": float(row[1])} for row in rows or [] if row and row[0]]
 
     def stats(self) -> dict:
