@@ -4312,9 +4312,11 @@ def storage_audit(db: str, root: str, as_json: bool):
     """
     Report graphs that have stopped describing anything real.
 
-    Four verdicts matter: 'junk' (a name we would not have written), 'empty',
-    'stale' (its file paths no longer exist on disk) and 'duplicate' (another
-    graph covers the same repository). Nothing is deleted here.
+    Five verdicts matter: 'junk' (a name we would not have written), 'empty',
+    'stale' (its file paths no longer exist on disk), 'duplicate' (another
+    graph covers the same repository) and 'misrooted' (the checkout we checked
+    against is still there, but nothing in the graph resolves under it, so it
+    is probably not this graph's checkout). Nothing is deleted here.
     """
     server_url = _resolve_server_url(db)
     reports = _audit_reports(server_url, root)
@@ -4337,6 +4339,7 @@ def storage_audit(db: str, root: str, as_json: bool):
         "junk": "red",
         "empty": "yellow",
         "duplicate": "yellow",
+        "misrooted": "yellow",
         "unknown": "dim",
     }
     for report in sorted(reports, key=lambda r: -r.size_bytes):
