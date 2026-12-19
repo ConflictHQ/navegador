@@ -141,13 +141,17 @@ class GraphStore:
     # Labels that are uniquely identified by their path rather than (name, file_path).
     # These nodes represent filesystem artifacts where two files CAN share a basename
     # but never share a path.
-    _PATH_KEYED_LABELS = frozenset({"File", "Document", "Repository"})
+    # FileText carries its identity in `path` and has an empty `name` by design, so a
+    # name key folds every one of them onto a single node (#198, the node-side sibling
+    # of #173). ProseIndex writes its own path-keyed MERGE, which is why a from-scratch
+    # ingest looked right and only a seeded import lost them.
+    _PATH_KEYED_LABELS = frozenset({"File", "Document", "FileText", "Repository"})
 
     def create_node(self, label: str, props: dict[str, Any]) -> None:
         """
         Upsert a node using a label-appropriate merge key.
 
-        - File / Document / Repository  → keyed by ``path`` (unique per filesystem entry)
+        - File / Document / FileText / Repository → keyed by ``path`` (unique per filesystem entry)
         - Memory nodes (have ``memory_type``) → keyed by ``(name, repo)`` to prevent
           same-named memories from different repos colliding
         - Code symbols (Function, Class, …) → keyed by ``(name, file_path)``

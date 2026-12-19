@@ -163,11 +163,28 @@ def import_conflict_kg(
         store.clear()
 
     key_map: dict[str, tuple[str, dict]] = {}
+    # What the merge keys actually distinguish, not how many nodes were read. Returning
+    # the input length makes the count unfalsifiable: it agreed with the file while every
+    # FileText node in it merged onto one (#198). Same reasoning as the edge count below.
+    distinct: set[tuple[str, tuple]] = set()
+    merged_onto_existing = 0
     for node in nodes:
         label = node["type"]
         props = {"name": node.get("name", ""), **node.get("props", {})}
         store.create_node(label, props)
-        key_map[node["id"]] = (label, merge_key(label, props))
+        key = merge_key(label, props)
+        key_map[node["id"]] = (label, key)
+        fingerprint = (label, tuple(sorted(key.items())))
+        if fingerprint in distinct:
+            merged_onto_existing += 1
+            logger.warning("Node merged onto an earlier node's key: %s %s", label, key)
+        distinct.add(fingerprint)
+    if merged_onto_existing:
+        logger.warning(
+            "%d of %d nodes merged onto an earlier key; the import is lossy for those",
+            merged_onto_existing,
+            len(nodes),
+        )
 
     edge_count = 0
     for edge in edges:
@@ -184,8 +201,8 @@ def import_conflict_kg(
         else:
             logger.warning("Edge endpoints did not match on import: %s", edge)
 
-    logger.info("Imported %d nodes, %d edges from %s", len(nodes), edge_count, input_path)
-    return {"nodes": len(nodes), "edges": edge_count}
+    logger.info("Imported %d nodes, %d edges from %s", len(distinct), edge_count, input_path)
+    return {"nodes": len(distinct), "edges": edge_count}
 
 
 def is_sqlite_file(path: str | Path) -> bool:
