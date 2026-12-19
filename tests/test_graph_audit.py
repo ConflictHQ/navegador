@@ -54,9 +54,22 @@ class TestJunkNames:
 
 class TestStaleness:
     def test_no_paths_resolving_is_stale(self, tmp_path):
-        report = audit(files_total=2000, files_resolved=0, root=tmp_path)
+        """Stale is a checkout that is GONE. The root here never existed (#197)."""
+        report = audit(files_total=2000, files_resolved=0, root=tmp_path / "gone")
         assert report.verdict == "stale"
         assert "0/2000" in report.explain()
+
+    def test_nothing_resolving_under_a_root_that_exists_is_not_stale(self, tmp_path):
+        """A graph ingested from a subdirectory, audited against the parent (#197).
+
+        Identical resolution share to the test above, opposite meaning: the checkout
+        is there, so the likelier reading is that we are holding the wrong root. It
+        must not be reclaimable, because `prune --include-stale` acts on that.
+        """
+        report = audit(files_total=66, files_resolved=0, root=tmp_path)
+        assert report.verdict == "misrooted"
+        assert report.reclaimable is False
+        assert str(tmp_path) in report.explain()
 
     def test_a_little_drift_is_not_stale(self, tmp_path):
         """
@@ -157,7 +170,7 @@ class TestReclaimable:
 
 class TestSerialisation:
     def test_to_dict_carries_the_reasoning(self, tmp_path):
-        payload = audit(files_total=10, files_resolved=0, root=tmp_path).to_dict()
+        payload = audit(files_total=10, files_resolved=0, root=tmp_path / "gone").to_dict()
         assert payload["verdict"] == "stale"
         assert payload["reclaimable"] is True
         assert payload["resolution"] == 0.0
@@ -307,9 +320,25 @@ class TestPruneAgainstAStore:
 
         store, _ = live
         report = GraphAudit(
-            name=store.graph_name, nodes=10, files_total=5, files_resolved=0, root=tmp_path
+            name=store.graph_name,
+            nodes=10,
+            files_total=5,
+            files_resolved=0,
+            root=tmp_path / "gone",
         )
         assert prune(store._client.connection, [report], include_stale=True) == [store.graph_name]
+
+    def test_a_misrooted_graph_is_never_pruned(self, live, tmp_path):
+        """The defect in #197: `prune --include-stale` deleted a healthy graph whose
+        only fault was being checked against the wrong root."""
+        from navegador.graph.audit import GraphAudit, prune
+
+        store, _ = live
+        report = GraphAudit(
+            name=store.graph_name, nodes=10, files_total=5, files_resolved=0, root=tmp_path
+        )
+        assert report.verdict == "misrooted"
+        assert prune(store._client.connection, [report], include_stale=True) == []
 
     def test_url_form_still_accepted(self):
         """The CLI passes a URL; only tests pass a connection."""

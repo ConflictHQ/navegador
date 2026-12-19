@@ -69,6 +69,15 @@ class GraphAudit:
         if share is None:
             return "unknown"
         if share <= STALE_RESOLUTION:
+            # A checkout that is gone and a checkout we are holding the wrong
+            # one for look identical from the resolution share alone, and only
+            # one of them is safe to delete. If the root we checked against is
+            # still on disk and NOTHING under it resolves, the likelier reading
+            # is that it is not this graph's checkout -- a graph ingested from a
+            # subdirectory, audited against the parent (#197). Stale means the
+            # files are gone; this means we do not know.
+            if self.root is not None and self.files_resolved == 0 and self.root.is_dir():
+                return "misrooted"
             return "stale"
         return "healthy"
 
@@ -87,6 +96,11 @@ class GraphAudit:
         if self.verdict == "stale":
             resolved = f"{self.files_resolved}/{self.files_total}"
             return f"only {resolved} file paths still exist on disk"
+        if self.verdict == "misrooted":
+            return (
+                f"none of {self.files_total} file paths resolve under {self.root}, "
+                "which still exists: it is probably not this graph's checkout"
+            )
         if self.verdict == "unknown":
             return "no checkout found to check against"
         return "ok"
