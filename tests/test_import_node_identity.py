@@ -31,6 +31,26 @@ def handler(request):
 '''
 
 
+@pytest.fixture
+def new_store(tmp_path):
+    """Opens real embedded stores and closes them afterwards.
+
+    Each one is a live `redis-server` until it is closed, and an unclosed store outlives
+    the test that made it (#209). A factory rather than a single store because the
+    round-trip test needs a source and a target.
+    """
+    opened = []
+
+    def make(name):
+        store = GraphStore.sqlite(str(tmp_path / name))
+        opened.append(store)
+        return store
+
+    yield make
+    for store in opened:
+        store.close()
+
+
 def payload(nodes, edges=()):
     return {"format": FORMAT, "nodes": list(nodes), "edges": list(edges)}
 
@@ -42,9 +62,9 @@ def write(tmp_path, data, name="graph.json"):
 
 
 class TestFileTextSurvivesImport:
-    def test_a_round_trip_keeps_every_file(self, tmp_path):
+    def test_a_round_trip_keeps_every_file(self, tmp_path, new_store):
         """The reported defect: export then import, and all but one node is gone."""
-        source = GraphStore.sqlite(str(tmp_path / "source.db"))
+        source = new_store("source.db")
         index = ProseIndex(source)
         paths = [f"src/module_{n}.py" for n in range(12)]
         for path in paths:
@@ -53,22 +73,22 @@ class TestFileTextSurvivesImport:
         exported = tmp_path / "export.json"
         export_conflict_kg(source, exported)
 
-        target = GraphStore.sqlite(str(tmp_path / "target.db"))
+        target = new_store("target.db")
         result = import_conflict_kg(target, exported)
 
         landed = target.query("MATCH (n:FileText) RETURN n.path ORDER BY n.path").result_set
         assert [row[0] for row in landed] == sorted(paths)
         assert result["nodes"] == len(paths)
 
-    def test_two_empty_named_nodes_are_two_nodes(self, tmp_path):
+    def test_two_empty_named_nodes_are_two_nodes(self, new_store):
         """The mechanism, without the interchange layer: `path` is the identity."""
-        store = GraphStore.sqlite(str(tmp_path / "store.db"))
+        store = new_store("store.db")
         store.create_node("FileText", {"path": "a.py", "literals": "first"})
         store.create_node("FileText", {"path": "b.py", "literals": "second"})
         rows = store.query("MATCH (n:FileText) RETURN count(n)").result_set
         assert rows[0][0] == 2
 
-    def test_edges_still_find_their_endpoints(self, tmp_path):
+    def test_edges_still_find_their_endpoints(self, tmp_path, new_store):
         """Changing the merge key must not strand edges: `merge_key` has to agree with
         `create_node`, and they read the same label set."""
         data = payload(
@@ -78,7 +98,7 @@ class TestFileTextSurvivesImport:
             ],
             edges=[{"source": "File:a.py:", "target": "FileText:a.py:", "type": "HAS_TEXT"}],
         )
-        store = GraphStore.sqlite(str(tmp_path / "edges.db"))
+        store = new_store("edges.db")
         result = import_conflict_kg(store, write(tmp_path, data))
         assert result["edges"] == 1
         rows = store.query("MATCH (:File)-[:HAS_TEXT]->(t:FileText) RETURN t.path").result_set
@@ -86,7 +106,7 @@ class TestFileTextSurvivesImport:
 
 
 class TestTheCountCanDisagree:
-    def test_colliding_keys_are_reported_not_counted_twice(self, tmp_path):
+    def test_colliding_keys_are_reported_not_counted_twice(self, tmp_path, new_store):
         """A count equal to the input length is unfalsifiable. Two nodes that genuinely
         share a merge key are one node afterwards, and the number must say so."""
         data = payload(
@@ -96,26 +116,26 @@ class TestTheCountCanDisagree:
                 {"id": "Concept:three", "type": "Concept", "name": "distinct", "props": {}},
             ]
         )
-        store = GraphStore.sqlite(str(tmp_path / "collide.db"))
+        store = new_store("collide.db")
         result = import_conflict_kg(store, write(tmp_path, data))
 
         assert result["nodes"] == 2, "three read, two distinct keys, two nodes"
         rows = store.query("MATCH (n:Concept) RETURN count(n)").result_set
         assert rows[0][0] == result["nodes"]
 
-    def test_the_count_matches_the_store_for_a_clean_import(self, tmp_path):
+    def test_the_count_matches_the_store_for_a_clean_import(self, tmp_path, new_store):
         data = payload(
             nodes=[
                 {"id": "Concept:a", "type": "Concept", "name": "a", "props": {}},
                 {"id": "Concept:b", "type": "Concept", "name": "b", "props": {}},
             ]
         )
-        store = GraphStore.sqlite(str(tmp_path / "clean.db"))
+        store = new_store("clean.db")
         result = import_conflict_kg(store, write(tmp_path, data))
         rows = store.query("MATCH (n) RETURN count(n)").result_set
         assert result["nodes"] == rows[0][0] == 2
 
-    def test_a_collision_is_logged(self, tmp_path, caplog):
+    def test_a_collision_is_logged(self, tmp_path, new_store, caplog):
         """Silence is what let this ship: the loss has to be visible in the run."""
         data = payload(
             nodes=[
@@ -123,7 +143,7 @@ class TestTheCountCanDisagree:
                 {"id": "Concept:two", "type": "Concept", "name": "same", "props": {}},
             ]
         )
-        store = GraphStore.sqlite(str(tmp_path / "logged.db"))
+        store = new_store("logged.db")
         with caplog.at_level("WARNING"):
             import_conflict_kg(store, write(tmp_path, data))
         assert any("merged onto an earlier" in record.message for record in caplog.records)
